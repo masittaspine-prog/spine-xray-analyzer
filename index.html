@@ -1155,12 +1155,35 @@
           <label style="font-size:11px;color:var(--text-muted)">공급자 (Provider)
             <select id="aiProvider" class="ai-select" style="margin-top:3px">
               <option value="offline">Offline (전송 안 함 · 기본값)</option>
-              <option value="gemini">Google Gemini Vision API (권장)</option>
+              <option value="gemini-proxy">내 전용 프록시 (Cloudflare Worker + PIN · 권장)</option>
+              <option value="gemini">Google Gemini Vision API (직접 키 입력)</option>
               <option value="local">Local GPU Bridge (127.0.0.1:8765)</option>
               <option value="openai">OpenAI Vision API</option>
               <option value="anthropic">Anthropic Claude Vision API</option>
             </select>
           </label>
+          <div id="aiProxyRow" style="display:none;flex-direction:column;gap:6px">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">
+                <span style="font-size:11px;color:var(--text-muted)">Cloudflare Worker 주소</span>
+                <button type="button" id="copyProxyBookmarkBtn" class="btn sm" style="padding:2px 7px;font-size:10px" title="다른 PC에서 PIN만 쳐서 쓸 수 있는 북마크 주소 복사 (PIN 미포함)">🔗 다른 PC용 링크 복사</button>
+              </div>
+              <input id="aiProxyUrl" class="ai-input" type="url" placeholder="https://spine-xray-proxy.xxxxxx.workers.dev" />
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">
+                <span style="font-size:11px;color:var(--text-muted)">개인 PIN (비밀번호)</span>
+                <div style="display:flex;gap:4px">
+                  <button type="button" id="testProxyBtn" class="btn sm" style="padding:2px 7px;font-size:10px">🔌 연결 테스트</button>
+                  <button type="button" id="clearProxyBtn" class="btn sm" style="padding:2px 7px;font-size:10px">삭제</button>
+                </div>
+              </div>
+              <input id="aiProxyPin" class="ai-input" type="password" placeholder="Worker ACCESS_PIN (예: 6자리 PIN)" autocomplete="current-password" />
+            </div>
+            <label class="check-pill on" id="lblRememberProxy" style="width:100%">
+              <input id="cRememberProxy" type="checkbox" checked /> 이 브라우저에 프록시 주소·PIN 자동 저장 (공용 PC에서는 해제)
+            </label>
+          </div>
           <label id="aiLocalRow" style="font-size:11px;color:var(--text-muted);display:none">Local Bridge URL
             <input id="aiLocalUrl" class="ai-input" type="text" value="http://127.0.0.1:8765/analyze" style="margin-top:3px" />
           </label>
@@ -1520,17 +1543,39 @@
     return `${s.slice(0, 4)}•••${s.slice(-4)}`;
   }
 
+  function cleanProxyBase(u) {
+    return String(u || '').trim().replace(/\/+$/, '');
+  }
+
+  function parseProxyUrlFromHash() {
+    try {
+      const h = String(window.location.hash || '').replace(/^#/, '');
+      if (!h) return '';
+      const params = new URLSearchParams(h);
+      const raw = cleanProxyBase(params.get('proxy') || '');
+      if (/^https:\/\/[a-z0-9.-]+(\/[a-z0-9._~/-]*)?$/i.test(raw) && raw.length <= 200) {
+        return raw;
+      }
+      return '';
+    } catch { return ''; }
+  }
+
   let _storageWritable = true;
   function saveAiPrefs() {
     try {
-      if (!state.ai.rememberKey) {
+      const wantKey = Boolean(state.ai.rememberKey && state.ai.geminiKey);
+      const wantProxy = Boolean(state.ai.rememberProxy && (state.ai.proxyUrl || state.ai.proxyPin));
+      if (!wantKey && !wantProxy && !state.ai.rememberKey && !state.ai.rememberProxy) {
         localStorage.removeItem(AI_STORAGE_KEY);
         _storageWritable = true;
         return true;
       }
       const payload = {
-        geminiKey: state.ai.geminiKey || '',
+        geminiKey: state.ai.rememberKey ? (state.ai.geminiKey || '') : '',
         geminiModel: state.ai.geminiModel || 'gemini-2.5-pro',
+        proxyUrl: state.ai.rememberProxy ? cleanProxyBase(state.ai.proxyUrl) : '',
+        proxyPin: state.ai.rememberProxy ? (state.ai.proxyPin || '') : '',
+        rememberProxy: !!state.ai.rememberProxy,
         useTwoStage: !!state.ai.useTwoStage,
         sendEnhanced: !!state.ai.sendEnhanced,
         rememberKey: !!state.ai.rememberKey,
@@ -1544,6 +1589,7 @@
     }
   }
   const _savedAi = loadSavedAiPrefs();
+  const _hashProxyUrl = parseProxyUrlFromHash();
 
   const state = {
     mode: 'clinician', // 'clinician' | 'patient'
@@ -1588,6 +1634,9 @@
     ai: {
       provider: 'offline', // always offline on boot (Zero-Upload guarantee)
       localUrl: 'http://127.0.0.1:8765/analyze',
+      proxyUrl: _hashProxyUrl || _savedAi.proxyUrl || '',
+      proxyPin: _savedAi.proxyPin || '',
+      rememberProxy: _savedAi.rememberProxy !== false,
       model: _savedAi.geminiModel || 'gemini-2.5-pro',
       geminiModel: _savedAi.geminiModel || 'gemini-2.5-pro',
       apiKey: _savedAi.geminiKey || '',
@@ -1598,9 +1647,11 @@
       running: false,
       abortCtrl: null,
       status: 'offline',
-      clinicalNote: _savedAi.geminiKey
+      clinicalNote: (_savedAi.proxyUrl && _savedAi.proxyPin)
+        ? '오프라인 대기 중 (전용 Cloudflare 프록시 + PIN 준비됨 — 상단 ✨ 프록시 자동 버튼으로 즉시 계측 가능)'
+        : _savedAi.geminiKey
         ? '오프라인 대기 중 (저장된 Gemini API 키 준비됨 — 상단 ✨ Gemini 자동 버튼으로 즉시 계측 가능)'
-        : '현재 오프라인 모드입니다. Gemini API 키를 입력하면 캡처 사진에서 랜드마크와 스케일바를 자동 탐지합니다.',
+        : '현재 오프라인 모드입니다. 전용 프록시(PIN) 또는 Gemini API 키를 입력하면 캡처 사진에서 랜드마크와 스케일바를 자동 탐지합니다.',
     },
   };
 
@@ -4026,19 +4077,114 @@
     throw new Error('Gemini 응답 재시도 한도 초과');
   }
 
+  async function callGeminiProxyOnce(proxyBase, pin, model, promptText, base64Jpeg, signal) {
+    const base = cleanProxyBase(proxyBase);
+    if (!base) throw new Error('Cloudflare Worker 주소를 입력해 주세요.');
+    if (!pin) throw new Error('개인 PIN을 입력해 주세요.');
+    const body = JSON.stringify({
+      phi_masked: true,
+      model,
+      mime_type: 'image/jpeg',
+      prompt: promptText,
+      image_base64: base64Jpeg,
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const resp = await fetch(`${base}/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Access-Pin': pin },
+        body,
+        signal,
+      });
+      if (resp.status === 503 && attempt === 0) {
+        await new Promise(r => setTimeout(r, 1500));
+        continue;
+      }
+      if (!resp.ok) {
+        let detail = '';
+        try {
+          const ej = await resp.json();
+          detail = ej?.error?.message || ej?.error || '';
+          if (detail) detail = ` — ${String(detail).slice(0, 140)}`;
+        } catch {}
+        if (resp.status === 401) throw new Error(`프록시 PIN 불일치 (HTTP 401)${detail}`);
+        if (resp.status === 403) throw new Error(`프록시 출처 차단 (HTTP 403 — Worker ALLOWED_ORIGIN 확인)${detail}`);
+        if (resp.status === 429) throw new Error(`요청 제한/PIN 잠금 (HTTP 429)${detail}`);
+        throw new Error(`프록시 HTTP ${resp.status}${detail}`);
+      }
+      const j = await resp.json();
+      const txt = j?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n') || '';
+      return extractJsonBlock(txt);
+    }
+    throw new Error('프록시 응답 재시도 한도 초과');
+  }
+
+  async function testProxyConnection() {
+    const noteEl = document.getElementById('aiNote');
+    const base = cleanProxyBase(state.ai.proxyUrl);
+    const pin = String(state.ai.proxyPin || '').trim();
+    if (!base) {
+      noteEl.className = 'ai-note err';
+      noteEl.textContent = '먼저 Cloudflare Worker 주소를 입력해 주세요.';
+      return { ok: false, error: 'missing_proxy_url' };
+    }
+    try {
+      noteEl.className = 'ai-note';
+      noteEl.textContent = '전용 프록시 서버 상태 및 PIN 확인 중...';
+      const hResp = await fetch(`${base}/health`);
+      if (!hResp.ok) throw new Error(`Health HTTP ${hResp.status}`);
+      const hData = await hResp.json();
+      if (hData.configured === false) {
+        throw new Error('Worker는 열렸지만 Cloudflare Secret(GEMINI_API_KEY / ACCESS_PIN)이 아직 미설정 상태입니다.');
+      }
+      if (!pin) {
+        noteEl.className = 'ai-note ok';
+        noteEl.textContent = '프록시 서버 연결 정상! 이제 개인 PIN을 입력한 뒤 연결 테스트를 다시 눌러주세요.';
+        return { ok: true, healthOnly: true };
+      }
+      const prevProvider = state.ai.provider;
+      state.ai.provider = 'gemini-proxy';
+      const mRes = await fetchGeminiModels();
+      if (!mRes.ok) {
+        state.ai.provider = prevProvider;
+        return mRes;
+      }
+      noteEl.className = 'ai-note ok';
+      noteEl.textContent = `✅ 프록시 연결 · PIN 인증 · Gemini 모델 ${mRes.models.length}개 확인 완료!`;
+      showToast('전용 프록시 연결 및 PIN 인증 완료!');
+      return { ok: true, models: mRes.models };
+    } catch (err) {
+      noteEl.className = 'ai-note err';
+      noteEl.textContent = `프록시 연결 실패: ${err.message}`;
+      return { ok: false, error: err.message };
+    }
+  }
+
   async function fetchGeminiModels() {
     const noteEl = document.getElementById('aiNote');
+    const isProxy = state.ai.provider === 'gemini-proxy';
     const key = state.ai.apiKey || state.ai.geminiKey;
-    if (!key) {
+    const base = cleanProxyBase(state.ai.proxyUrl);
+    const pin = String(state.ai.proxyPin || '').trim();
+    if (isProxy && (!base || !pin)) {
+      noteEl.className = 'ai-note err';
+      noteEl.textContent = '먼저 Worker 주소와 개인 PIN을 입력한 뒤 모델 조회를 눌러주세요.';
+      return { ok: false, error: 'missing_proxy_credentials' };
+    }
+    if (!isProxy && !key) {
       noteEl.className = 'ai-note err';
       noteEl.textContent = '먼저 Gemini API Key를 입력한 뒤 모델 조회를 눌러주세요.';
       return { ok: false, error: 'missing_key' };
     }
     try {
       noteEl.className = 'ai-note';
-      noteEl.textContent = 'Gemini 사용 가능 모델 목록 조회 중...';
-      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      noteEl.textContent = isProxy ? '전용 프록시로 Gemini 모델 목록 조회 중...' : 'Gemini 사용 가능 모델 목록 조회 중...';
+      const resp = isProxy
+        ? await fetch(`${base}/models`, { method: 'GET', headers: { 'X-Access-Pin': pin } })
+        : await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+      if (!resp.ok) {
+        if (isProxy && resp.status === 401) throw new Error('PIN이 일치하지 않습니다 (HTTP 401)');
+        throw new Error(`HTTP ${resp.status}`);
+      }
       const data = await resp.json();
       const models = (data.models || [])
         .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
@@ -4090,7 +4236,8 @@
     const stopBtn = document.getElementById('stopAiBtn');
     if (stopBtn) stopBtn.style.display = 'inline-block';
 
-    const useEnh = provider === 'gemini' && Boolean(state.ai.sendEnhanced);
+    const isGeminiFamily = (provider === 'gemini' || provider === 'gemini-proxy');
+    const useEnh = isGeminiFamily && Boolean(state.ai.sendEnhanced);
     const applyTilt = useEnh && state.tilt !== 0;
     const maskedCanvas = renderPhiMaskedCanvas(useEnh, true, applyTilt);
     const dataUrl = maskedCanvas.toDataURL('image/jpeg', 0.94);
@@ -4103,7 +4250,7 @@
     let stageInfo = '';
     try {
       noteEl.className = 'ai-note';
-      noteEl.textContent = `[${provider.toUpperCase()}] PHI 마스킹 영상 전송·1단계 분석 중...`;
+      noteEl.textContent = `[${provider === 'gemini-proxy' ? 'PROXY-GEMINI' : provider.toUpperCase()}] PHI 마스킹 영상 전송·1단계 분석 중...`;
 
       if (provider === 'local') {
         const resp = await fetch(state.ai.localUrl || 'http://127.0.0.1:8765/analyze', {
@@ -4121,11 +4268,20 @@
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         parsed = await resp.json();
-      } else if (provider === 'gemini') {
+      } else if (isGeminiFamily) {
+        const isProxy = provider === 'gemini-proxy';
         const key = state.ai.apiKey || state.ai.geminiKey;
-        if (!key) throw new Error('Gemini API Key가 필요합니다.');
+        const proxyBase = cleanProxyBase(state.ai.proxyUrl);
+        const proxyPin = String(state.ai.proxyPin || '').trim();
+        if (isProxy && (!proxyBase || !proxyPin)) throw new Error('전용 프록시 주소와 개인 PIN이 필요합니다.');
+        if (!isProxy && !key) throw new Error('Gemini API Key가 필요합니다.');
         const model = state.ai.model || state.ai.geminiModel || 'gemini-2.5-pro';
-        parsed = await callGeminiOnce(model, key, promptText, base64, ctrl.signal);
+        const runGeminiCall = (pText, imgB64) => (
+          isProxy
+            ? callGeminiProxyOnce(proxyBase, proxyPin, model, pText, imgB64, ctrl.signal)
+            : callGeminiOnce(model, key, pText, imgB64, ctrl.signal)
+        );
+        parsed = await runGeminiCall(promptText, base64);
 
         // Optional Stage 2: High-resolution spine ROI crop refinement
         if (parsed && state.ai.useTwoStage && Array.isArray(parsed.spine_bbox) && parsed.spine_bbox.length === 4) {
@@ -4148,10 +4304,10 @@
                 0, 0, cw, ch
               );
               const roiB64 = roiC.toDataURL('image/jpeg', 0.94).split(',', 2)[1];
-              noteEl.textContent = `[GEMINI] 2단계 척추 ROI 확대 정밀 계측 중...`;
+              noteEl.textContent = `[${isProxy ? 'PROXY-GEMINI' : 'GEMINI'}] 2단계 척추 ROI 확대 정밀 계측 중...`;
               try {
                 const roiPrompt = buildAnatomicalPrompt(reqView, parsed.facing || state.facing, schemaKeys, true);
-                const parsed2 = await callGeminiOnce(model, key, roiPrompt, roiB64, ctrl.signal);
+                const parsed2 = await runGeminiCall(roiPrompt, roiB64);
                 if (parsed2 && parsed2.landmarks && typeof parsed2.landmarks === 'object') {
                   const anyOver1_2 = Object.values(parsed2.landmarks).some(v => v && (Number(v.x) > 1.01 || Number(v.y) > 1.01));
                   const merged = {};
@@ -4551,15 +4707,18 @@
   function configureAI(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
     Object.assign(state.ai, cfg);
+    if (cfg.proxyUrl !== undefined) state.ai.proxyUrl = cleanProxyBase(cfg.proxyUrl);
     if (cfg.apiKey !== undefined && (state.ai.provider === 'gemini' || cfg.provider === 'gemini')) {
       state.ai.geminiKey = cfg.apiKey;
     }
-    if (cfg.model !== undefined && (state.ai.provider === 'gemini' || cfg.provider === 'gemini')) {
+    if (cfg.model !== undefined && (state.ai.provider === 'gemini' || state.ai.provider === 'gemini-proxy' || cfg.provider === 'gemini' || cfg.provider === 'gemini-proxy')) {
       state.ai.geminiModel = cfg.model;
     }
     saveAiPrefs();
     document.getElementById('aiProvider').value = state.ai.provider;
     document.getElementById('aiLocalUrl').value = state.ai.localUrl || '';
+    document.getElementById('aiProxyUrl').value = state.ai.proxyUrl || '';
+    document.getElementById('aiProxyPin').value = state.ai.proxyPin || '';
     document.getElementById('aiModel').value = state.ai.model || '';
     document.getElementById('aiApiKey').value = state.ai.apiKey || '';
     syncAiFields();
@@ -4596,6 +4755,8 @@
       ai: {
         provider: state.ai.provider,
         localUrl: state.ai.localUrl,
+        proxyUrl: state.ai.proxyUrl || '',
+        hasProxyConfig: Boolean(state.ai.proxyUrl && state.ai.proxyPin),
         model: state.ai.model,
         hasApiKey: Boolean(state.ai.apiKey || state.ai.geminiKey),
         useTwoStage: Boolean(state.ai.useTwoStage),
@@ -4627,6 +4788,7 @@
     exportPatientCardDataUrl,
     getMaskedImageDataUrl,
     configureAI,
+    testProxyConnection,
     fetchGeminiModels,
     analyzeWithAI,
     stopAI,
@@ -4664,31 +4826,42 @@
 
   function syncAiFields() {
     const p = state.ai.provider;
+    const isProxy = p === 'gemini-proxy';
     const isGemini = p === 'gemini';
+    const isGeminiFamily = isGemini || isProxy;
     const sel = document.getElementById('geminiModelSelect');
-    const isCustomGemini = isGemini && sel && sel.value === '__custom__';
+    const isCustomGemini = isGeminiFamily && sel && sel.value === '__custom__';
     document.getElementById('aiProvider').value = p;
+    document.getElementById('aiProxyRow').style.display = isProxy ? 'flex' : 'none';
     document.getElementById('aiLocalRow').style.display = p === 'local' ? 'block' : 'none';
-    document.getElementById('aiGeminiModelRow').style.display = isGemini ? 'block' : 'none';
-    document.getElementById('aiGeminiOpts').style.display = isGemini ? 'grid' : 'none';
+    document.getElementById('aiGeminiModelRow').style.display = isGeminiFamily ? 'block' : 'none';
+    document.getElementById('aiGeminiOpts').style.display = isGeminiFamily ? 'grid' : 'none';
     document.getElementById('aiModelRow').style.display = ((p === 'openai' || p === 'anthropic') || isCustomGemini) ? 'block' : 'none';
-    document.getElementById('aiKeyRow').style.display = (p !== 'offline' && p !== 'local') ? 'block' : 'none';
+    document.getElementById('aiKeyRow').style.display = (p !== 'offline' && p !== 'local' && !isProxy) ? 'block' : 'none';
     const rem = document.getElementById('cRememberKey');
     if (rem) { rem.checked = !!state.ai.rememberKey; document.getElementById('lblRememberKey').classList.toggle('on', rem.checked); }
+    const remP = document.getElementById('cRememberProxy');
+    if (remP) { remP.checked = !!state.ai.rememberProxy; document.getElementById('lblRememberProxy').classList.toggle('on', remP.checked); }
     const ts = document.getElementById('cTwoStage');
     if (ts) { ts.checked = !!state.ai.useTwoStage; document.getElementById('lblTwoStage').classList.toggle('on', ts.checked); }
     const se = document.getElementById('cSendEnh');
     if (se) { se.checked = !!state.ai.sendEnhanced; document.getElementById('lblSendEnh').classList.toggle('on', se.checked); }
     if (state.ai.geminiKey && !state.ai.apiKey) state.ai.apiKey = state.ai.geminiKey;
-    if (isGemini && sel) {
+    const pUrlEl = document.getElementById('aiProxyUrl');
+    if (pUrlEl && pUrlEl.value !== (state.ai.proxyUrl || '')) pUrlEl.value = state.ai.proxyUrl || '';
+    const pPinEl = document.getElementById('aiProxyPin');
+    if (pPinEl && pPinEl.value !== (state.ai.proxyPin || '')) pPinEl.value = state.ai.proxyPin || '';
+    if (isGeminiFamily && sel) {
       const m = state.ai.geminiModel || state.ai.model || 'gemini-2.5-pro';
       const opts = Array.from(sel.options).map(o => o.value);
       if (opts.includes(m)) sel.value = m;
       else { sel.value = '__custom__'; document.getElementById('aiModelRow').style.display = 'block'; document.getElementById('aiModel').value = m; }
-      document.getElementById('aiApiKey').value = state.ai.apiKey || '';
+      if (isGemini) document.getElementById('aiApiKey').value = state.ai.apiKey || '';
     }
 
-    // Always surface saved Gemini key status clearly (even while Offline on boot!)
+    // Always surface saved Proxy / Gemini key status clearly (even while Offline on boot!)
+    const hasProxyReady = Boolean(state.ai.proxyUrl && state.ai.proxyPin);
+    const hasProxyUrlOnly = Boolean(state.ai.proxyUrl && !state.ai.proxyPin);
     const hasSavedGemini = Boolean(state.ai.geminiKey);
     const banner = document.getElementById('aiKeyBanner');
     const bannerTxt = document.getElementById('aiKeyBannerText');
@@ -4696,27 +4869,55 @@
     const quickBtn = document.getElementById('quickAiBtn');
     const saveHint = document.getElementById('aiKeySaveHint');
     if (banner && bannerTxt) {
-      if (hasSavedGemini && !_storageWritable) {
+      if ((hasProxyReady || hasSavedGemini) && !_storageWritable) {
         banner.className = 'key-banner warn';
         bannerTxt.textContent = '⚠ 이 창(시크릿/인앱 브라우저)은 저장을 차단합니다. Chrome/Edge 일반 창에서 열어주세요.';
         if (useSavedBtn) useSavedBtn.style.display = 'none';
+      } else if (hasProxyReady) {
+        banner.className = 'key-banner saved';
+        bannerTxt.textContent = state.ai.rememberProxy
+          ? '🔐 전용 프록시 + PIN 저장됨 (API 키 서버 보관) — 상단 ✨ 버튼 클릭 시 바로 실행'
+          : '🔐 전용 프록시 + PIN 입력됨 (이번 세션만 유지)';
+        if (useSavedBtn) {
+          useSavedBtn.textContent = '프록시 선택';
+          useSavedBtn.style.display = isProxy ? 'none' : 'inline-flex';
+        }
+      } else if (hasProxyUrlOnly) {
+        banner.className = 'key-banner warn';
+        bannerTxt.textContent = '🔐 프록시 주소 준비됨 — 개인 PIN만 입력하면 바로 자동 계측할 수 있습니다.';
+        if (useSavedBtn) {
+          useSavedBtn.textContent = 'PIN 입력';
+          useSavedBtn.style.display = isProxy ? 'none' : 'inline-flex';
+        }
       } else if (hasSavedGemini) {
         banner.className = 'key-banner saved';
         bannerTxt.textContent = state.ai.rememberKey
           ? `🔑 Gemini 키 자동 저장됨 (${maskKeyPreview(state.ai.geminiKey)}) — 상단 ✨ Gemini 자동 클릭 시 바로 실행`
           : `🔑 Gemini 키 입력됨 (${maskKeyPreview(state.ai.geminiKey)} · 이번 세션만 유지)`;
-        if (useSavedBtn) useSavedBtn.style.display = isGemini ? 'none' : 'inline-flex';
+        if (useSavedBtn) {
+          useSavedBtn.textContent = 'Gemini 선택';
+          useSavedBtn.style.display = isGemini ? 'none' : 'inline-flex';
+        }
       } else {
         banner.className = 'key-banner';
-        bannerTxt.textContent = '🔑 저장된 Gemini 키 없음 — 한 번만 입력하면 이 브라우저에 자동 저장됩니다.';
+        bannerTxt.textContent = '🔑 전용 프록시(PIN) 또는 Gemini API 키를 한 번만 입력하면 이 브라우저에 자동 저장됩니다.';
         if (useSavedBtn) useSavedBtn.style.display = 'none';
       }
     }
     if (quickBtn) {
-      quickBtn.textContent = hasSavedGemini ? '✨ Gemini 자동 ✓' : '✨ Gemini 자동';
-      quickBtn.title = hasSavedGemini
-        ? `저장된 Gemini 키(${maskKeyPreview(state.ai.geminiKey)})로 바로 자동 계측 실행`
-        : 'Gemini Vision API로 자동 랜드마크 탐지';
+      if (hasProxyReady) {
+        quickBtn.textContent = '✨ 프록시 자동 ✓';
+        quickBtn.title = '저장된 전용 Cloudflare 프록시(PIN)로 바로 자동 계측 실행';
+      } else if (hasProxyUrlOnly) {
+        quickBtn.textContent = '✨ 프록시 PIN 입력';
+        quickBtn.title = '프록시 주소가 준비되었습니다 — 클릭 후 개인 PIN만 입력하세요';
+      } else if (hasSavedGemini) {
+        quickBtn.textContent = '✨ Gemini 자동 ✓';
+        quickBtn.title = `저장된 Gemini 키(${maskKeyPreview(state.ai.geminiKey)})로 바로 자동 계측 실행`;
+      } else {
+        quickBtn.textContent = '✨ Gemini 자동';
+        quickBtn.title = 'Gemini Vision API 또는 전용 프록시로 자동 랜드마크 탐지';
+      }
     }
     if (saveHint) {
       if (hasSavedGemini && state.ai.rememberKey && _storageWritable) {
@@ -4732,8 +4933,12 @@
     }
     const noteEl = document.getElementById('aiNote');
     if (noteEl) {
-      const isDefaultNote = !state.ai.clinicalNote || state.ai.clinicalNote.startsWith('현재 오프라인 모드입니다') || state.ai.clinicalNote.startsWith('Gemini API 키를 입력');
-      if (isDefaultNote && isGemini) {
+      const isDefaultNote = !state.ai.clinicalNote || state.ai.clinicalNote.startsWith('현재 오프라인 모드입니다') || state.ai.clinicalNote.startsWith('Gemini API 키를 입력') || state.ai.clinicalNote.startsWith('전용 프록시');
+      if (isDefaultNote && isProxy) {
+        noteEl.textContent = hasProxyReady
+          ? '전용 프록시 준비 완료 — ✨ AI 자동 계측을 누르면 서버 보관 API 키로 2단계 정밀 탐지·스케일바 자동 감지를 실행합니다.'
+          : '전용 프록시 주소와 개인 PIN을 입력한 뒤 🔌 연결 테스트 또는 ✨ AI 자동 계측을 눌러주세요.';
+      } else if (isDefaultNote && isGemini) {
         noteEl.textContent = (state.ai.apiKey || state.ai.geminiKey)
           ? 'Gemini 준비 완료 — ✨ AI 자동 계측을 누르면 PHI 마스킹 후 2단계 정밀 탐지·스케일바 자동 감지를 실행합니다.'
           : 'Gemini API 키를 입력한 뒤 ✨ AI 자동 계측을 누르면 2단계 정밀 탐지와 스케일바 자동 감지를 실행합니다.';
@@ -4774,22 +4979,35 @@
   });
   document.getElementById('phiClearBtn').addEventListener('click', () => clearPhiBoxes());
 
-  // Topbar quick Gemini AI CTA button
+  // Topbar quick AI CTA button (prefers saved Cloudflare Proxy -> saved Gemini Key -> setup focus)
   document.getElementById('quickAiBtn').addEventListener('click', async () => {
-    // Open AI tab cleanly
     document.querySelector('#inspectorTabs button[data-tab="ai"]').click();
     if (state.ai.provider === 'offline') {
-      state.ai.provider = 'gemini';
-      document.getElementById('aiProvider').value = 'gemini';
-      if (state.ai.geminiKey) state.ai.apiKey = state.ai.geminiKey;
+      if (state.ai.proxyUrl) {
+        state.ai.provider = 'gemini-proxy';
+        state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+      } else {
+        state.ai.provider = 'gemini';
+        if (state.ai.geminiKey) state.ai.apiKey = state.ai.geminiKey;
+      }
       syncAiFields();
       renderUI();
     }
-    if (state.ai.provider === 'gemini' && (state.ai.apiKey || state.ai.geminiKey)) {
+    if (state.ai.provider === 'gemini-proxy') {
+      if (state.ai.proxyUrl && state.ai.proxyPin) {
+        await analyzeWithAI();
+      } else if (!state.ai.proxyUrl) {
+        document.getElementById('aiProxyUrl').focus();
+        showToast('Cloudflare Worker 주소와 개인 PIN을 입력해 주세요.');
+      } else {
+        document.getElementById('aiProxyPin').focus();
+        showToast('개인 PIN만 입력한 뒤 ✨ AI 자동 계측을 눌러주세요.');
+      }
+    } else if (state.ai.provider === 'gemini' && (state.ai.apiKey || state.ai.geminiKey)) {
       await analyzeWithAI();
     } else {
       document.getElementById('aiApiKey').focus();
-      showToast('Gemini API Key를 입력한 뒤 ✨ AI 자동 계측을 눌러주세요.');
+      showToast('전용 프록시(PIN) 또는 Gemini API Key를 입력해 주세요.');
     }
   });
 
@@ -4923,8 +5141,8 @@
   // AI panel controls
   document.getElementById('aiProvider').addEventListener('change', (e) => {
     state.ai.provider = e.target.value;
-    if (state.ai.provider === 'gemini') {
-      state.ai.apiKey = state.ai.geminiKey || state.ai.apiKey;
+    if (state.ai.provider === 'gemini' || state.ai.provider === 'gemini-proxy') {
+      if (state.ai.provider === 'gemini') state.ai.apiKey = state.ai.geminiKey || state.ai.apiKey;
       state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
     }
     syncAiFields();
@@ -4945,7 +5163,48 @@
   document.getElementById('aiLocalUrl').addEventListener('input', (e) => { state.ai.localUrl = e.target.value.trim(); });
   document.getElementById('aiModel').addEventListener('input', (e) => {
     state.ai.model = e.target.value.trim();
-    if (state.ai.provider === 'gemini') { state.ai.geminiModel = state.ai.model; saveAiPrefs(); }
+    if (state.ai.provider === 'gemini' || state.ai.provider === 'gemini-proxy') { state.ai.geminiModel = state.ai.model; saveAiPrefs(); }
+  });
+  const onProxyChanged = () => {
+    state.ai.proxyUrl = cleanProxyBase(document.getElementById('aiProxyUrl').value);
+    state.ai.proxyPin = document.getElementById('aiProxyPin').value.trim();
+    saveAiPrefs();
+    syncAiFields();
+  };
+  document.getElementById('aiProxyUrl').addEventListener('input', onProxyChanged);
+  document.getElementById('aiProxyUrl').addEventListener('change', onProxyChanged);
+  document.getElementById('aiProxyPin').addEventListener('input', onProxyChanged);
+  document.getElementById('aiProxyPin').addEventListener('change', onProxyChanged);
+  document.getElementById('cRememberProxy').addEventListener('change', (e) => {
+    state.ai.rememberProxy = e.target.checked;
+    document.getElementById('lblRememberProxy').classList.toggle('on', e.target.checked);
+    saveAiPrefs();
+    syncAiFields();
+  });
+  document.getElementById('testProxyBtn').addEventListener('click', () => testProxyConnection());
+  document.getElementById('clearProxyBtn').addEventListener('click', () => {
+    state.ai.proxyUrl = '';
+    state.ai.proxyPin = '';
+    document.getElementById('aiProxyUrl').value = '';
+    document.getElementById('aiProxyPin').value = '';
+    saveAiPrefs();
+    syncAiFields();
+    showToast('저장된 프록시 주소와 PIN을 삭제했습니다.');
+    renderUI();
+  });
+  document.getElementById('copyProxyBookmarkBtn').addEventListener('click', async () => {
+    const base = cleanProxyBase(state.ai.proxyUrl);
+    if (!base) { showToast('먼저 Cloudflare Worker 주소를 입력하세요.'); return; }
+    const pageBase = window.location.origin && window.location.origin !== 'null'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://masittaspine-prog.github.io/spine-xray-analyzer/';
+    const shareUrl = `${pageBase}#proxy=${encodeURIComponent(base)}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('다른 PC 북마크용 링크 복사됨 (PIN 미포함 — 새 PC에서 PIN만 입력)');
+    } catch {
+      prompt('아래 주소를 복사해 다른 PC에 북마크하세요 (PIN은 포함되지 않습니다):', shareUrl);
+    }
   });
   const onApiKeyChanged = (e) => {
     state.ai.apiKey = e.target.value.trim();
@@ -4958,11 +5217,19 @@
   document.getElementById('aiApiKey').addEventListener('input', onApiKeyChanged);
   document.getElementById('aiApiKey').addEventListener('change', onApiKeyChanged);
   document.getElementById('useSavedGeminiBtn').addEventListener('click', () => {
-    state.ai.provider = 'gemini';
-    state.ai.apiKey = state.ai.geminiKey || state.ai.apiKey;
-    state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
-    syncAiFields();
-    renderUI();
+    if (state.ai.proxyUrl) {
+      state.ai.provider = 'gemini-proxy';
+      state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+      syncAiFields();
+      renderUI();
+      if (!state.ai.proxyPin) document.getElementById('aiProxyPin').focus();
+    } else {
+      state.ai.provider = 'gemini';
+      state.ai.apiKey = state.ai.geminiKey || state.ai.apiKey;
+      state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+      syncAiFields();
+      renderUI();
+    }
   });
   document.getElementById('cRememberKey').addEventListener('change', (e) => {
     state.ai.rememberKey = e.target.checked;
@@ -4991,7 +5258,7 @@
   });
   document.getElementById('previewMaskBtn').addEventListener('click', async () => {
     const img = document.getElementById('maskPreview');
-    const useEnh = state.ai.provider === 'gemini' && Boolean(state.ai.sendEnhanced);
+    const useEnh = (state.ai.provider === 'gemini' || state.ai.provider === 'gemini-proxy') && Boolean(state.ai.sendEnhanced);
     img.src = await getMaskedImageDataUrl({ useFiltered: useEnh, applyTilt: useEnh && state.tilt !== 0 });
     img.style.display = 'block';
   });
