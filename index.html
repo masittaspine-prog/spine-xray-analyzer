@@ -1193,11 +1193,11 @@
               <button type="button" id="fetchGeminiModelsBtn" class="btn sm" style="padding:2px 7px;font-size:10px">🔍 모델 조회</button>
             </div>
             <select id="geminiModelSelect" class="ai-select">
-              <option value="gemini-2.5-pro">gemini-2.5-pro (고정밀 랜드마크 권장)</option>
-              <option value="gemini-2.5-flash">gemini-2.5-flash (빠른 외래용)</option>
-              <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+              <option value="gemini-pro-latest">gemini-pro-latest (고정밀 랜드마크 권장 · 최신 Pro)</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash (고속·고정밀 최신 Flash)</option>
+              <option value="gemini-flash-latest">gemini-flash-latest (빠른 외래용 Flash)</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash (안정형 Flash)</option>
               <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview</option>
-              <option value="gemini-3.6-flash">gemini-3.6-flash</option>
               <option value="__custom__">직접 입력...</option>
             </select>
           </div>
@@ -1572,7 +1572,7 @@
       }
       const payload = {
         geminiKey: state.ai.rememberKey ? (state.ai.geminiKey || '') : '',
-        geminiModel: state.ai.geminiModel || 'gemini-2.5-pro',
+        geminiModel: state.ai.geminiModel || 'gemini-pro-latest',
         proxyUrl: state.ai.rememberProxy ? cleanProxyBase(state.ai.proxyUrl) : '',
         proxyPin: state.ai.rememberProxy ? (state.ai.proxyPin || '') : '',
         rememberProxy: !!state.ai.rememberProxy,
@@ -1637,8 +1637,8 @@
       proxyUrl: _hashProxyUrl || _savedAi.proxyUrl || '',
       proxyPin: _savedAi.proxyPin || '',
       rememberProxy: _savedAi.rememberProxy !== false,
-      model: _savedAi.geminiModel || 'gemini-2.5-pro',
-      geminiModel: _savedAi.geminiModel || 'gemini-2.5-pro',
+      model: (_savedAi.geminiModel && !/^gemini-2\.5-/i.test(_savedAi.geminiModel)) ? _savedAi.geminiModel : 'gemini-pro-latest',
+      geminiModel: (_savedAi.geminiModel && !/^gemini-2\.5-/i.test(_savedAi.geminiModel)) ? _savedAi.geminiModel : 'gemini-pro-latest',
       apiKey: _savedAi.geminiKey || '',
       geminiKey: _savedAi.geminiKey || '',
       rememberKey: _savedAi.rememberKey !== false,
@@ -4198,8 +4198,16 @@
       const models = (data.models || [])
         .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
         .map(m => String(m.name || '').replace(/^models\//, ''))
-        .filter(id => /^gemini-/i.test(id) && !/embedding|aqa|tts|imagen|veo/i.test(id));
-      const rank = (id) => (/pro/i.test(id) ? 0 : /flash-lite/i.test(id) ? 2 : /flash/i.test(id) ? 1 : 3);
+        .filter(id => /^gemini-/i.test(id) && !/embedding|aqa|tts|imagen|veo|audio|image|robotics|computer|transcribe|nano-banana/i.test(id));
+      const rank = (id) => {
+        if (id === 'gemini-pro-latest') return 0;
+        if (id === 'gemini-3.8-flash') return 1;
+        if (id === 'gemini-flash-latest') return 2;
+        if (/^gemini-3\./i.test(id) && /pro/i.test(id)) return 3;
+        if (/^gemini-3\./i.test(id) && /flash/i.test(id) && !/lite/i.test(id)) return 4;
+        if (/^gemini-2\.5-/i.test(id)) return 8;
+        return /pro/i.test(id) ? 5 : /flash-lite/i.test(id) ? 7 : /flash/i.test(id) ? 6 : 9;
+      };
       models.sort((a, b) => rank(a) - rank(b) || b.localeCompare(a));
       if (!models.length) throw new Error('사용 가능한 generateContent 모델이 없습니다.');
       const sel = document.getElementById('geminiModelSelect');
@@ -4284,7 +4292,7 @@
         const proxyPin = String(state.ai.proxyPin || '').trim();
         if (isProxy && (!proxyBase || !proxyPin)) throw new Error('전용 프록시 주소와 개인 PIN이 필요합니다.');
         if (!isProxy && !key) throw new Error('Gemini API Key가 필요합니다.');
-        const model = state.ai.model || state.ai.geminiModel || 'gemini-2.5-pro';
+        const model = state.ai.model || state.ai.geminiModel || 'gemini-pro-latest';
         const runGeminiCall = (pText, imgB64) => (
           isProxy
             ? callGeminiProxyOnce(proxyBase, proxyPin, model, pText, imgB64, ctrl.signal)
@@ -4861,7 +4869,7 @@
     const pPinEl = document.getElementById('aiProxyPin');
     if (pPinEl && pPinEl.value !== (state.ai.proxyPin || '')) pPinEl.value = state.ai.proxyPin || '';
     if (isGeminiFamily && sel) {
-      const m = state.ai.geminiModel || state.ai.model || 'gemini-2.5-pro';
+      const m = state.ai.geminiModel || state.ai.model || 'gemini-pro-latest';
       const opts = Array.from(sel.options).map(o => o.value);
       if (opts.includes(m)) sel.value = m;
       else { sel.value = '__custom__'; document.getElementById('aiModelRow').style.display = 'block'; document.getElementById('aiModel').value = m; }
@@ -4994,7 +5002,7 @@
     if (state.ai.provider === 'offline') {
       if (state.ai.proxyUrl) {
         state.ai.provider = 'gemini-proxy';
-        state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+        state.ai.model = state.ai.geminiModel || 'gemini-pro-latest';
       } else {
         state.ai.provider = 'gemini';
         if (state.ai.geminiKey) state.ai.apiKey = state.ai.geminiKey;
@@ -5152,7 +5160,7 @@
     state.ai.provider = e.target.value;
     if (state.ai.provider === 'gemini' || state.ai.provider === 'gemini-proxy') {
       if (state.ai.provider === 'gemini') state.ai.apiKey = state.ai.geminiKey || state.ai.apiKey;
-      state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+      state.ai.model = state.ai.geminiModel || 'gemini-pro-latest';
     }
     syncAiFields();
     renderUI();
@@ -5228,14 +5236,14 @@
   document.getElementById('useSavedGeminiBtn').addEventListener('click', () => {
     if (state.ai.proxyUrl) {
       state.ai.provider = 'gemini-proxy';
-      state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+      state.ai.model = state.ai.geminiModel || 'gemini-pro-latest';
       syncAiFields();
       renderUI();
       if (!state.ai.proxyPin) document.getElementById('aiProxyPin').focus();
     } else {
       state.ai.provider = 'gemini';
       state.ai.apiKey = state.ai.geminiKey || state.ai.apiKey;
-      state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+      state.ai.model = state.ai.geminiModel || 'gemini-pro-latest';
       syncAiFields();
       renderUI();
     }
