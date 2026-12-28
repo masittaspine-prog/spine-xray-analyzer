@@ -578,6 +578,29 @@
     line-height: 1.45;
   }
   .ai-note.ok { border-color: rgba(94,234,212,0.4); color: #CCFBF1; }
+  .key-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    font-size: 11px;
+    line-height: 1.4;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-muted);
+  }
+  .key-banner.saved {
+    background: rgba(15, 118, 110, 0.16);
+    border-color: rgba(94, 234, 212, 0.42);
+    color: var(--norm-hi);
+  }
+  .key-banner.warn {
+    background: rgba(180, 83, 9, 0.18);
+    border-color: rgba(252, 211, 77, 0.45);
+    color: var(--bord-hi);
+  }
   .ai-note.err { border-color: rgba(253,164,175,0.45); color: var(--abn-hi); }
   .mask-preview {
     width: 100%;
@@ -1125,6 +1148,10 @@
           <div style="font-size:11px;color:var(--text-muted);line-height:1.45">
             실행 버튼을 누르기 전에는 요청이 0건입니다. 전송 시 <strong style="color:var(--norm-hi)">외곽+수동 가림이 완료된 PHI 마스킹 JPEG</strong>만 전송합니다.
           </div>
+          <div id="aiKeyBanner" class="key-banner">
+            <span id="aiKeyBannerText">🔑 저장된 Gemini 키 없음 — 한 번만 입력하면 이 브라우저에 자동 저장됩니다.</span>
+            <button type="button" id="useSavedGeminiBtn" class="btn sm" style="display:none;padding:3px 7px;font-size:10.5px;white-space:nowrap">Gemini 선택</button>
+          </div>
           <label style="font-size:11px;color:var(--text-muted)">공급자 (Provider)
             <select id="aiProvider" class="ai-select" style="margin-top:3px">
               <option value="offline">Offline (전송 안 함 · 기본값)</option>
@@ -1161,8 +1188,11 @@
             </div>
             <input id="aiApiKey" class="ai-input" type="password" placeholder="AIza... (Gemini API Key)" />
             <label class="check-pill on" id="lblRememberKey" style="width:100%;margin-top:6px">
-              <input id="cRememberKey" type="checkbox" checked /> 이 브라우저에만 키 저장 (localStorage)
+              <input id="cRememberKey" type="checkbox" checked /> 이 브라우저에만 키 자동 저장 (재접속 시 유지)
             </label>
+            <div id="aiKeySaveHint" style="font-size:10.5px;color:var(--text-dim);margin-top:4px;line-height:1.35">
+              Chrome·Edge·Safari 일반 창에서 북마크해 쓰면 재접속 시 다시 입력하지 않아도 됩니다. (시크릿 창·텔레그램 인앱 브라우저 제외)
+            </div>
           </div>
           <div id="aiGeminiOpts" class="toggle-grid" style="display:none;margin-top:2px">
             <label class="check-pill on" id="lblTwoStage" title="1단계 전체 탐색 후 척추 ROI를 확대해 2단계 정밀 보정"><input id="cTwoStage" type="checkbox" checked /> 2단계 정밀확대</label>
@@ -1483,11 +1513,20 @@
       return (parsed && typeof parsed === 'object') ? parsed : {};
     } catch { return {}; }
   }
+  function maskKeyPreview(k) {
+    const s = String(k || '').trim();
+    if (!s) return '';
+    if (s.length <= 8) return '••••' + s.slice(-2);
+    return `${s.slice(0, 4)}•••${s.slice(-4)}`;
+  }
+
+  let _storageWritable = true;
   function saveAiPrefs() {
     try {
       if (!state.ai.rememberKey) {
         localStorage.removeItem(AI_STORAGE_KEY);
-        return;
+        _storageWritable = true;
+        return true;
       }
       const payload = {
         geminiKey: state.ai.geminiKey || '',
@@ -1497,7 +1536,12 @@
         rememberKey: !!state.ai.rememberKey,
       };
       localStorage.setItem(AI_STORAGE_KEY, JSON.stringify(payload));
-    } catch {}
+      _storageWritable = Boolean(localStorage.getItem(AI_STORAGE_KEY));
+      return _storageWritable;
+    } catch {
+      _storageWritable = false;
+      return false;
+    }
   }
   const _savedAi = loadSavedAiPrefs();
 
@@ -4623,6 +4667,7 @@
     const isGemini = p === 'gemini';
     const sel = document.getElementById('geminiModelSelect');
     const isCustomGemini = isGemini && sel && sel.value === '__custom__';
+    document.getElementById('aiProvider').value = p;
     document.getElementById('aiLocalRow').style.display = p === 'local' ? 'block' : 'none';
     document.getElementById('aiGeminiModelRow').style.display = isGemini ? 'block' : 'none';
     document.getElementById('aiGeminiOpts').style.display = isGemini ? 'grid' : 'none';
@@ -4634,13 +4679,56 @@
     if (ts) { ts.checked = !!state.ai.useTwoStage; document.getElementById('lblTwoStage').classList.toggle('on', ts.checked); }
     const se = document.getElementById('cSendEnh');
     if (se) { se.checked = !!state.ai.sendEnhanced; document.getElementById('lblSendEnh').classList.toggle('on', se.checked); }
+    if (state.ai.geminiKey && !state.ai.apiKey) state.ai.apiKey = state.ai.geminiKey;
     if (isGemini && sel) {
       const m = state.ai.geminiModel || state.ai.model || 'gemini-2.5-pro';
       const opts = Array.from(sel.options).map(o => o.value);
       if (opts.includes(m)) sel.value = m;
       else { sel.value = '__custom__'; document.getElementById('aiModelRow').style.display = 'block'; document.getElementById('aiModel').value = m; }
-      if (state.ai.geminiKey && !state.ai.apiKey) state.ai.apiKey = state.ai.geminiKey;
       document.getElementById('aiApiKey').value = state.ai.apiKey || '';
+    }
+
+    // Always surface saved Gemini key status clearly (even while Offline on boot!)
+    const hasSavedGemini = Boolean(state.ai.geminiKey);
+    const banner = document.getElementById('aiKeyBanner');
+    const bannerTxt = document.getElementById('aiKeyBannerText');
+    const useSavedBtn = document.getElementById('useSavedGeminiBtn');
+    const quickBtn = document.getElementById('quickAiBtn');
+    const saveHint = document.getElementById('aiKeySaveHint');
+    if (banner && bannerTxt) {
+      if (hasSavedGemini && !_storageWritable) {
+        banner.className = 'key-banner warn';
+        bannerTxt.textContent = '⚠ 이 창(시크릿/인앱 브라우저)은 저장을 차단합니다. Chrome/Edge 일반 창에서 열어주세요.';
+        if (useSavedBtn) useSavedBtn.style.display = 'none';
+      } else if (hasSavedGemini) {
+        banner.className = 'key-banner saved';
+        bannerTxt.textContent = state.ai.rememberKey
+          ? `🔑 Gemini 키 자동 저장됨 (${maskKeyPreview(state.ai.geminiKey)}) — 상단 ✨ Gemini 자동 클릭 시 바로 실행`
+          : `🔑 Gemini 키 입력됨 (${maskKeyPreview(state.ai.geminiKey)} · 이번 세션만 유지)`;
+        if (useSavedBtn) useSavedBtn.style.display = isGemini ? 'none' : 'inline-flex';
+      } else {
+        banner.className = 'key-banner';
+        bannerTxt.textContent = '🔑 저장된 Gemini 키 없음 — 한 번만 입력하면 이 브라우저에 자동 저장됩니다.';
+        if (useSavedBtn) useSavedBtn.style.display = 'none';
+      }
+    }
+    if (quickBtn) {
+      quickBtn.textContent = hasSavedGemini ? '✨ Gemini 자동 ✓' : '✨ Gemini 자동';
+      quickBtn.title = hasSavedGemini
+        ? `저장된 Gemini 키(${maskKeyPreview(state.ai.geminiKey)})로 바로 자동 계측 실행`
+        : 'Gemini Vision API로 자동 랜드마크 탐지';
+    }
+    if (saveHint) {
+      if (hasSavedGemini && state.ai.rememberKey && _storageWritable) {
+        saveHint.style.color = 'var(--norm-hi)';
+        saveHint.textContent = `✓ 이 브라우저에 자동 저장됨 (${maskKeyPreview(state.ai.geminiKey)}) — 재접속 시 다시 입력 불필요`;
+      } else if (!_storageWritable) {
+        saveHint.style.color = 'var(--bord-hi)';
+        saveHint.textContent = '⚠ 브라우저 저장이 차단되어 닫으면 키가 사라집니다. 일반 브라우저 창에서 열어주세요.';
+      } else {
+        saveHint.style.color = 'var(--text-dim)';
+        saveHint.textContent = 'Chrome·Edge·Safari 일반 창에서 북마크해 쓰면 재접속 시 다시 입력하지 않아도 됩니다. (시크릿 창·텔레그램 인앱 브라우저 제외)';
+      }
     }
     const noteEl = document.getElementById('aiNote');
     if (noteEl) {
@@ -4859,20 +4947,35 @@
     state.ai.model = e.target.value.trim();
     if (state.ai.provider === 'gemini') { state.ai.geminiModel = state.ai.model; saveAiPrefs(); }
   });
-  document.getElementById('aiApiKey').addEventListener('input', (e) => {
+  const onApiKeyChanged = (e) => {
     state.ai.apiKey = e.target.value.trim();
-    if (state.ai.provider === 'gemini') { state.ai.geminiKey = state.ai.apiKey; saveAiPrefs(); }
+    if (state.ai.provider === 'gemini') {
+      state.ai.geminiKey = state.ai.apiKey;
+      saveAiPrefs();
+      syncAiFields();
+    }
+  };
+  document.getElementById('aiApiKey').addEventListener('input', onApiKeyChanged);
+  document.getElementById('aiApiKey').addEventListener('change', onApiKeyChanged);
+  document.getElementById('useSavedGeminiBtn').addEventListener('click', () => {
+    state.ai.provider = 'gemini';
+    state.ai.apiKey = state.ai.geminiKey || state.ai.apiKey;
+    state.ai.model = state.ai.geminiModel || 'gemini-2.5-pro';
+    syncAiFields();
+    renderUI();
   });
   document.getElementById('cRememberKey').addEventListener('change', (e) => {
     state.ai.rememberKey = e.target.checked;
     document.getElementById('lblRememberKey').classList.toggle('on', e.target.checked);
     saveAiPrefs();
+    syncAiFields();
   });
   document.getElementById('clearAiKeyBtn').addEventListener('click', () => {
     state.ai.apiKey = '';
     state.ai.geminiKey = '';
     document.getElementById('aiApiKey').value = '';
     try { localStorage.removeItem(AI_STORAGE_KEY); } catch {}
+    syncAiFields();
     showToast('저장된 API 키를 삭제했습니다.');
     renderUI();
   });
