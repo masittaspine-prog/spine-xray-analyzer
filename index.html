@@ -4182,8 +4182,17 @@
         ? await fetch(`${base}/models`, { method: 'GET', headers: { 'X-Access-Pin': pin } })
         : await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
       if (!resp.ok) {
-        if (isProxy && resp.status === 401) throw new Error('PIN이 일치하지 않습니다 (HTTP 401)');
-        throw new Error(`HTTP ${resp.status}`);
+        let detail = '';
+        try {
+          const ej = await resp.json();
+          detail = ej?.error?.message || ej?.error || '';
+          if (detail) detail = ` — ${String(detail).slice(0, 140)}`;
+        } catch {}
+        if (isProxy && resp.status === 401) throw new Error(`PIN이 일치하지 않습니다 (HTTP 401)${detail}`);
+        if (resp.status === 400 && /api key/i.test(detail)) {
+          throw new Error(`HTTP 400 (GEMINI_API_KEY가 유효하지 않습니다 — Cloudflare Secret의 키 앞뒤 공백·따옴표 및 AIza... 형식 확인)${detail}`);
+        }
+        throw new Error(`HTTP ${resp.status}${detail}`);
       }
       const data = await resp.json();
       const models = (data.models || [])
