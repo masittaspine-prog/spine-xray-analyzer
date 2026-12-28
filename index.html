@@ -139,10 +139,24 @@
     cursor: pointer;
     transition: 0.15s ease;
     white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
   }
 
   .seg-tabs button:hover { color: var(--text); background: rgba(255,255,255,0.04); }
   .seg-tabs button.active { background: var(--surface-2); color: var(--norm-hi); box-shadow: inset 0 0 0 1px rgba(94,234,212,0.3); }
+
+  .tab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: none;
+  }
+  .tab-dot.loaded { display: inline-block; background: var(--info); box-shadow: 0 0 0 2px rgba(56,189,248,0.22); }
+  .tab-dot.ready { display: inline-block; background: #10B981; box-shadow: 0 0 0 2px rgba(16,185,129,0.25); }
 
   .toolbar-actions {
     display: flex;
@@ -920,11 +934,11 @@
       <span id="privacyBadge" class="badge-zero">ZERO-UPLOAD</span>
     </div>
 
-    <div class="seg-tabs" id="viewTabs">
-      <button data-view="lumbar-lat" class="active">요추 측면</button>
-      <button data-view="lumbar-ap">요추 AP</button>
-      <button data-view="cervical-lat">경추 측면</button>
-      <button data-view="cervical-ap">경추 AP</button>
+    <div class="seg-tabs" id="viewTabs" title="각 뷰(요추 측면/AP · 경추 측면/AP)는 사진과 계측 결과가 독립적으로 저장됩니다">
+      <button data-view="lumbar-lat" class="active">요추 측면<span class="tab-dot"></span></button>
+      <button data-view="lumbar-ap">요추 AP<span class="tab-dot"></span></button>
+      <button data-view="cervical-lat">경추 측면<span class="tab-dot"></span></button>
+      <button data-view="cervical-ap">경추 AP<span class="tab-dot"></span></button>
     </div>
 
     <div class="mode-switch" id="modeSwitch" title="전문의 계측 화면 ↔ 환자 설명용 요약 카드 모드 전환">
@@ -946,6 +960,7 @@
       <button id="autoBtn" class="btn" title="표준 위치에 포인트를 배치합니다 (영상 인식 아님)">템플릿 배치</button>
       <button id="calBtn" class="btn">보정 바</button>
       <button id="exportBtn" class="btn primary">리포트 PNG</button>
+      <button id="newPatientBtn" class="btn" title="4개 뷰(요추·경추 측면/AP) 사진과 계측을 모두 초기화하고 새 환자를 시작합니다">새 환자</button>
       <input id="fileInput" type="file" accept="image/*" />
     </div>
   </header>
@@ -1041,6 +1056,7 @@
           <div id="ovLine3">TILT: 0.0° | SCALE: 0.500 mm/px</div>
         </div>
         <div class="floating-corner-r">
+          <button id="clearViewBtn" class="btn sm" title="현재 선택된 뷰의 사진만 비웁니다 (다른 뷰 사진은 유지)" style="display:none;color:#FDA4AF;border-color:rgba(244,63,94,0.4)">사진 비우기</button>
           <button id="zoomOutBtn" class="btn sm" title="축소">−</button>
           <button id="zoomFitBtn" class="btn sm" title="화면 맞춤">Fit</button>
           <button id="zoomInBtn" class="btn sm" title="확대">+</button>
@@ -1573,7 +1589,158 @@
     return out;
   };
 
-  // Init with APT Roussouly 4 preset
+  // Init with APT Roussouly 4 preset + Per-View Independent Session Store
+  // (Each of the 4 views stores its own photo, landmarks, scale bar, tilt, PHI boxes, LUT & note!)
+  const VIEW_IDS = ['lumbar-lat', 'lumbar-ap', 'cervical-lat', 'cervical-ap'];
+  const viewSessions = {};
+
+  function createDefaultDisplay() {
+    return {
+      contrast: 1.15,
+      gamma: 1.0,
+      invert: false,
+      boneBoost: 0.25,
+      phiMask: true,
+      phiMargin: 0.06,
+      showArcs: true,
+      showPlumb: true,
+      showLabels: true,
+      showLoupe: true,
+      showGrid: true,
+    };
+  }
+
+  function defaultTemplateForView(v, facing = 'left') {
+    let base;
+    if (v === 'lumbar-lat') base = makePresetNormalLumbar();
+    else if (v === 'lumbar-ap') base = makePresetLumbarScoliosis();
+    else if (v === 'cervical-lat') base = makePresetCervicalKyphosis();
+    else base = makeDefaultCervicalAp();
+    let pts = clonePts(base.landmarks);
+    if ((v === 'lumbar-lat' || v === 'cervical-lat') && facing === 'right') {
+      pts = mirrorPtsObj(pts);
+    }
+    return {
+      landmarks: pts,
+      calibration: {
+        p1: { ...base.calibration.p1 },
+        p2: { ...base.calibration.p2 },
+        mm: base.calibration.mm,
+      },
+    };
+  }
+
+  function createDefaultViewSession(v) {
+    const tpl = defaultTemplateForView(v, 'left');
+    return {
+      customImgEl: null,
+      hasCustomImage: false,
+      imageWidth: 1000,
+      imageHeight: 1000,
+      facing: 'left',
+      tilt: 0,
+      landmarks: tpl.landmarks,
+      placed: new Set(),
+      aiMeta: {},
+      calibrated: true,
+      calibration: tpl.calibration,
+      phiBoxes: [],
+      display: createDefaultDisplay(),
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      patientNote: '',
+      aiClinicalNote: '',
+    };
+  }
+
+  function saveCurrentViewSession() {
+    if (!LANDMARK_META[state.view]) return;
+    viewSessions[state.view] = {
+      customImgEl: state.hasCustomImage ? customImgEl : null,
+      hasCustomImage: Boolean(state.hasCustomImage && customImgEl),
+      imageWidth: state.imageWidth || 1000,
+      imageHeight: state.imageHeight || 1000,
+      facing: state.facing,
+      tilt: state.tilt,
+      landmarks: clonePts(state.landmarks),
+      placed: new Set(state.placed),
+      aiMeta: JSON.parse(JSON.stringify(state.aiMeta || {})),
+      calibrated: Boolean(state.calibrated),
+      calibration: {
+        p1: { ...state.calibration.p1 },
+        p2: { ...state.calibration.p2 },
+        mm: state.calibration.mm,
+      },
+      phiBoxes: state.phiBoxes.map(b => ({ ...b })),
+      display: { ...state.display },
+      zoom: state.zoom,
+      panX: state.panX,
+      panY: state.panY,
+      patientNote: state.patientNote || '',
+      aiClinicalNote: state.ai.clinicalNote || '',
+    };
+  }
+
+  function restoreViewSession(v) {
+    if (!viewSessions[v]) viewSessions[v] = createDefaultViewSession(v);
+    const s = viewSessions[v];
+    state.hasCustomImage = Boolean(s.hasCustomImage && s.customImgEl);
+    customImgEl = state.hasCustomImage ? s.customImgEl : null;
+    state.imageWidth = state.hasCustomImage ? (s.imageWidth || customImgEl.naturalWidth || 1000) : 1000;
+    state.imageHeight = state.hasCustomImage ? (s.imageHeight || customImgEl.naturalHeight || 1000) : 1000;
+    state.facing = s.facing || 'left';
+    state.tilt = Number.isFinite(s.tilt) ? s.tilt : 0;
+    state.landmarks = clonePts(s.landmarks);
+    state.placed = new Set(s.placed || []);
+    state.aiMeta = JSON.parse(JSON.stringify(s.aiMeta || {}));
+    state.calibrated = Boolean(s.calibrated);
+    state.calibration = {
+      p1: { ...s.calibration.p1 },
+      p2: { ...s.calibration.p2 },
+      mm: s.calibration.mm,
+    };
+    state.phiBoxes = (s.phiBoxes || []).map(b => ({ ...b }));
+    state.display = { ...createDefaultDisplay(), ...(s.display || {}) };
+    state.zoom = s.zoom || 1;
+    state.panX = s.panX || 0;
+    state.panY = s.panY || 0;
+    state.patientNote = s.patientNote || '';
+    state.phiBrushMode = false;
+    state.activeKey = null;
+
+    if (state.hasCustomImage && customImgEl) {
+      sourceCanvas.width = state.imageWidth;
+      sourceCanvas.height = state.imageHeight;
+      sourceCanvas.getContext('2d').drawImage(customImgEl, 0, 0);
+      phantomKey = '';
+      filterDirty = true;
+    } else {
+      phantomKey = '';
+      filterDirty = true;
+    }
+
+    const tiltEl = document.getElementById('sTilt');
+    if (tiltEl) tiltEl.value = state.tilt;
+    const tiltValEl = document.getElementById('vTilt');
+    if (tiltValEl) tiltValEl.textContent = `${state.tilt.toFixed(1)}°`;
+    const noteArea = document.getElementById('pvDoctorNote');
+    if (noteArea) noteArea.value = state.patientNote;
+    if (s.aiClinicalNote) {
+      state.ai.clinicalNote = s.aiClinicalNote;
+    } else {
+      state.ai.clinicalNote = state.ai.provider === 'gemini'
+        ? ((state.ai.apiKey || state.ai.geminiKey)
+          ? 'Gemini 준비 완료 — ✨ AI 자동 계측을 누르면 PHI 마스킹 후 2단계 정밀 탐지·스케일바 자동 감지를 실행합니다.'
+          : 'Gemini API 키를 입력한 뒤 ✨ AI 자동 계측을 누르면 2단계 정밀 탐지와 스케일바 자동 감지를 실행합니다.')
+        : (_savedAi.geminiKey
+          ? '오프라인 대기 중 (저장된 Gemini API 키 준비됨 — 상단 ✨ Gemini 자동 버튼으로 즉시 계측 가능)'
+          : '현재 오프라인 모드입니다. Gemini API 키를 입력하면 캡처 사진에서 랜드마크와 스케일바를 자동 탐지합니다.');
+    }
+    if (typeof syncDisplayControls === 'function') syncDisplayControls();
+    if (typeof syncAiFields === 'function') syncAiFields();
+  }
+
   const initPreset = makePresetApt();
   state.landmarks = clonePts(initPreset.landmarks);
   state.calibration = {
@@ -2822,10 +2989,14 @@
     }
 
     // Update corner DICOM-style HUD
-    const srcTag = state.hasCustomImage ? 'LOCAL FILE' : 'SYNTHETIC PHANTOM';
-    document.getElementById('ovLine1').textContent = `${srcTag} · ${state.view.toUpperCase()}`;
+    const srcTag = state.hasCustomImage
+      ? `LOCAL FILE · ${state.view.toUpperCase()}`
+      : `SYNTHETIC PHANTOM · ${state.view.toUpperCase()} (Ctrl+V로 이 뷰 사진 붙여넣기)`;
+    document.getElementById('ovLine1').textContent = srcTag;
     document.getElementById('ovLine2').textContent = `FACING: ${state.facing.toUpperCase()} | PHI MASK: ${state.display.phiMask ? 'ON' : 'OFF'}`;
     document.getElementById('ovLine3').textContent = `TILT: ${state.tilt.toFixed(1)}° | SCALE: ${scaleText()}`;
+    const clearBtn = document.getElementById('clearViewBtn');
+    if (clearBtn) clearBtn.style.display = state.hasCustomImage ? 'inline-flex' : 'none';
     document.getElementById('hudZoom').innerHTML = `배율: <strong>${Math.round(state.zoom * 100)}%</strong>`;
     document.getElementById('hudDim').innerHTML = `해상도: <strong>${state.imageWidth}×${state.imageHeight}</strong>`;
     const activeMeta = meta[state.activeKey];
@@ -2934,9 +3105,19 @@
     document.getElementById('classMain').textContent = state.classification || '—';
     document.getElementById('classSub').textContent = state.classificationSub || '';
 
-    // View tabs
+    // View tabs + per-view loaded/analyzed indicator dots
     document.querySelectorAll('#viewTabs button').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.view === state.view);
+      const v = btn.dataset.view;
+      btn.classList.toggle('active', v === state.view);
+      const dot = btn.querySelector('.tab-dot');
+      if (dot) {
+        const sess = (v === state.view) ? state : viewSessions[v];
+        const hasImg = Boolean(sess && sess.hasCustomImage);
+        const reqKeys = Object.keys(LANDMARK_META[v] || {});
+        const allPlaced = hasImg && reqKeys.length > 0 && reqKeys.every(k => sess.placed && sess.placed.has(k));
+        dot.className = 'tab-dot' + (allPlaced ? ' ready' : hasImg ? ' loaded' : '');
+        dot.title = allPlaced ? '사진 분석 완료' : hasImg ? '사진 불러옴 (계측 진행 중)' : '';
+      }
     });
     const facingBtn = document.getElementById('facingBtn');
     const isLat = state.view === 'lumbar-lat' || state.view === 'cervical-lat';
@@ -3027,6 +3208,7 @@
   }
 
   function refreshAll() {
+    saveCurrentViewSession();
     computeMetrics();
     renderUI();
     renderMain();
@@ -4149,15 +4331,55 @@
     sourceCanvas.width = state.imageWidth;
     sourceCanvas.height = state.imageHeight;
     sourceCanvas.getContext('2d').drawImage(img, 0, 0);
+    phantomKey = '';
     filterDirty = true;
     state.zoom = 1; state.panX = 0; state.panY = 0;
-    // Nothing measured on the previous film carries over
+    // Reset only the CURRENT view's measurements & template; all other 3 views stay untouched!
+    const freshTpl = defaultTemplateForView(state.view, state.facing);
+    state.landmarks = freshTpl.landmarks;
+    state.calibration = freshTpl.calibration;
     state.placed.clear();
     state.aiMeta = {};
     state.phiBoxes = [];
     state.calibrated = false;
+    state.activeKey = null;
     setTilt(0);
-    showToast(`영상 불러옴 (${state.imageWidth}×${state.imageHeight}) — PHI 가림 확인 후 ✨ Gemini 자동 또는 수동 배치`);
+    saveCurrentViewSession();
+    showToast(`[${VIEW_LABELS[state.view]}] 영상 불러옴 (${state.imageWidth}×${state.imageHeight}) — 다른 뷰 사진은 독립 보관됩니다`);
+  }
+
+  function clearCurrentView() {
+    delete viewSessions[state.view];
+    restoreViewSession(state.view);
+    refreshAll();
+    showToast(`[${VIEW_LABELS[state.view]}] 사진을 비웠습니다 (다른 뷰는 유지됨)`);
+  }
+
+  function resetAllViews() {
+    for (const k of VIEW_IDS) delete viewSessions[k];
+    restoreViewSession(state.view);
+    refreshAll();
+    showToast('새 환자 모드: 4개 뷰 사진·계측을 모두 초기화했습니다');
+  }
+
+  function getViewSummaries() {
+    saveCurrentViewSession();
+    const out = {};
+    for (const v of VIEW_IDS) {
+      const s = viewSessions[v];
+      const reqKeys = Object.keys(LANDMARK_META[v] || {});
+      out[v] = {
+        hasCustomImage: Boolean(s && s.hasCustomImage),
+        imageWidth: s ? s.imageWidth : 1000,
+        imageHeight: s ? s.imageHeight : 1000,
+        placedCount: s && s.placed ? s.placed.size : 0,
+        totalLandmarks: reqKeys.length,
+        calibrated: Boolean(s && s.calibrated),
+        tilt: s ? s.tilt : 0,
+        phiBoxCount: s && s.phiBoxes ? s.phiBoxes.length : 0,
+      };
+    }
+    return out;
   }
 
   function setMode(mode) {
@@ -4204,6 +4426,7 @@
     state.patientNote = String(txt ?? '');
     const ta = document.getElementById('pvDoctorNote');
     if (ta) ta.value = state.patientNote;
+    saveCurrentViewSession();
   }
 
   /* ═══════════════════════════════════════════════════════════════
@@ -4211,21 +4434,10 @@
    * ═══════════════════════════════════════════════════════════════ */
   function setView(v) {
     if (!LANDMARK_META[v]) return;
-    state.view = v;
-    // Load clean defaults if landmark keys don't match view
-    const expected = Object.keys(LANDMARK_META[v]);
-    const hasSome = expected.some(k => state.landmarks[k]);
-    if (!hasSome) {
-      state.placed.clear();
-      let base;
-      if (v === 'lumbar-lat') base = makePresetNormalLumbar();
-      else if (v === 'lumbar-ap') base = makePresetLumbarScoliosis();
-      else if (v === 'cervical-lat') base = makePresetCervicalKyphosis();
-      else base = makeDefaultCervicalAp();
-      state.landmarks = clonePts(base.landmarks);
-      if ((v === 'lumbar-lat' || v === 'cervical-lat') && state.facing === 'right') {
-        state.landmarks = mirrorPtsObj(state.landmarks);
-      }
+    if (v !== state.view) {
+      saveCurrentViewSession();
+      state.view = v;
+      restoreViewSession(v);
     }
     state.activeKey = null;
     refreshAll();
@@ -4265,6 +4477,7 @@
     if (!opts || typeof opts !== 'object') return;
     Object.assign(state.display, opts);
     filterDirty = true;
+    saveCurrentViewSession();
     syncDisplayControls();
     renderMain();
   }
@@ -4273,12 +4486,17 @@
     const fn = PRESET_BUILDERS[name];
     if (!fn) return;
     const p = fn();
-    state.view = p.view;
+    if (p.view !== state.view) {
+      saveCurrentViewSession();
+      state.view = p.view;
+      restoreViewSession(p.view);
+    }
     state.facing = p.facing;
     state.tilt = 0;
     if (!state.hasCustomImage) state.calibration = { p1: { ...p.calibration.p1 }, p2: { ...p.calibration.p2 }, mm: p.calibration.mm };
     state.landmarks = clonePts(p.landmarks);
     state.placed.clear();
+    state.aiMeta = {};
     state.activeKey = null;
     document.getElementById('presetSelect').value = name;
     document.getElementById('sTilt').value = 0;
@@ -4345,6 +4563,9 @@
 
   window.__SPINE_XRAY__ = {
     getState,
+    getViewSummaries,
+    clearCurrentView,
+    resetAllViews,
     setMode,
     setView,
     setFacing,
@@ -4440,7 +4661,7 @@
   });
   document.getElementById('pvBackBtn').addEventListener('click', () => setMode('clinician'));
   document.getElementById('pvPrintBtn').addEventListener('click', () => window.print());
-  document.getElementById('pvDoctorNote').addEventListener('input', (e) => { state.patientNote = e.target.value; });
+  document.getElementById('pvDoctorNote').addEventListener('input', (e) => { state.patientNote = e.target.value; saveCurrentViewSession(); });
   document.getElementById('pvExportBtn').addEventListener('click', async () => {
     const url = await exportPatientCardDataUrl();
     const a = document.createElement('a');
@@ -4500,21 +4721,17 @@
     }
   });
 
-  // View tabs
+  // View tabs (preserves each view's image, landmarks, calibration, tilt, LUT & PHI independently!)
   document.querySelectorAll('#viewTabs button').forEach(btn => {
     btn.addEventListener('click', () => {
       const v = btn.dataset.view;
-      if (v === state.view) return; // re-clicking the open tab must not wipe placed points
-      state.view = v;
-      state.placed.clear();
-      if (v === 'lumbar-lat') { const p = makePresetNormalLumbar(); state.landmarks = clonePts(p.landmarks); if (state.facing === 'right') state.landmarks = mirrorPtsObj(state.landmarks); }
-      else if (v === 'lumbar-ap') { state.landmarks = clonePts(makePresetLumbarScoliosis().landmarks); }
-      else if (v === 'cervical-lat') { const p = makePresetCervicalKyphosis(); state.landmarks = clonePts(p.landmarks); if (state.facing === 'right') state.landmarks = mirrorPtsObj(state.landmarks); }
-      else { state.landmarks = clonePts(makeDefaultCervicalAp().landmarks); }
-      state.activeKey = null;
-      refreshAll();
+      if (v === state.view) return;
+      setView(v);
     });
   });
+
+  document.getElementById('clearViewBtn').addEventListener('click', () => clearCurrentView());
+  document.getElementById('newPatientBtn').addEventListener('click', () => resetAllViews());
 
   // Facing flip (mirror landmarks horizontally so anatomy stays aligned!)
   document.getElementById('facingBtn').addEventListener('click', () => {
